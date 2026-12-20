@@ -1,230 +1,166 @@
-// Flight model: a friendly arcade sim with real decisions in it —
-// throttle vs. stall, bank vs. turn, gear/flaps vs. drag, crosswind
-// vs. the centreline, and a graded touchdown at the end.
+// physics.js — fixed-timestep flight model: throttle, stall, wind drift, thermals, landing grade.
+import { WORLD, SCORE, clamp, lerp, wrapAngle } from './config.js';
+import { terrainHeight, onRunway, thermalLiftAt } from './world.js';
+import { input, controlTargets } from './input.js';
+import { addLedger, radio, flash, nextRing } from './state.js';
+import { ringChime, stallHorn, touchdownThump, crashSound } from './audio.js';
 
-import { PLANE, WORLD, clamp, wrapAngle } from "./config.js";
-import { heightAt, onRunway } from "./world.js";
-import { award, currentRing, radio, ringsDone, say } from "./state.js";
+const KNOTS_TO_MS = 0.5144;
+let stallHornAt = 0;
 
-export function stepFlight(state, input, dt) {
-  const m = state.mission;
-  state.clock += dt;
-  state.propAngle += dt * (6 + state.throttle * 46);
-
-  // Living wind: base flow plus a slow gust breathing.
-  state.gustPhase += dt * 0.35;
-  const gust = Math.sin(state.gustPhase) * 0.6 + Math.sin(state.gustPhase * 2.7) * 0.4;
-  state.windNow.knots = Math.max(0, m.wind.knots + gust * m.wind.gust);
-  state.windNow.from = m.wind.from + Math.sin(state.gustPhase * 0.6) * 14;
-
-  if (state.phase !== "flying") return;
+export function stepPhysics(state, dt) {
+  if (state.phase !== 'fly' || state.paused || state.crashed) return;
   state.time += dt;
+  state.gustPhase += dt;
 
-  // --- Controls -------------------------------------------------------
+  // Gusting crosswind: the monsoon sortie breathes, the others merely lean.
+  const w = state.sortie.wind;
+  state.windKnots = w.knots + Math.sin(state.gustPhase * 0.7) * w.gust
+    + Math.sin(state.gustPhase * 2.3) * w.gust * 0.4;
+
   if (input.throttleUp) state.throttle = clamp(state.throttle + dt * 0.55, 0, 1);
   if (input.throttleDown) state.throttle = clamp(state.throttle - dt * 0.7, 0, 1);
-  state.brake = input.brake;
+  state.braking = input.brake;
 
-  const pitchTarget = input.pitch * PLANE.maxPitch;
-  const bankTarget = input.bank * PLANE.maxBank;
-  const authority = clamp(state.speed / 55, 0.25, 1);
-  state.pitch += (pitchTarget - state.pitch) * Math.min(1, dt * 3.2 * authority + dt);
-  state.bank += (bankTarget - state.bank) * Math.min(1, dt * 2.6);
+  const targets = controlTargets(state);
+  const authority = clamp(state.knots / 70, 0.25, 1);
+  state.pitch = lerp(state.pitch, targets.pitch * authority, 1 - Math.exp(-dt * 3.2));
+  state.bank = lerp(state.bank, targets.bank * authority, 1 - Math.exp(-dt * 2.6));
 
-  // --- Speed: thrust, drag, gravity along the flight path -------------
-  const dragGear = state.gear ? 7 : 0;
-  const dragFlaps = state.flaps ? 11 : 0;
-  const dragBrake = state.brake && state.onGround ? 26 : state.brake ? 9 : 0;
-  const thrust = state.throttle * 34 * (state.fuel > 0 ? 1 : 0);
-  const drag = 0.0016 * state.speed * state.speed + dragGear * 0.12 + dragFlaps * 0.12;
-  const slope = -Math.sin(state.pitch) * 9.8;
-  state.speed = clamp(state.speed + (thrust - drag + slope - dragBrake * 0.35) * dt, 0, 150);
-  if (state.onGround && state.speed > 0 && state.throttle < 0.05) {
-    state.speed = Math.max(0, state.speed - dt * 7); // rolling friction
+  const stallSpeed = WORLD.stallKnots - (state.flaps ? 9 : 0);
+  state.stalled = state.airborne && state.knots < stallSpeed;
+  if (state.stalled) {
+    state.pitch = lerp(state.pitch, -0.34, 1 - Math.exp(-dt * 2.2));
+    if (state.time - stallHornAt > 0.9) { stallHorn(); stallHornAt = state.time; }
   }
 
-  state.fuel = Math.max(0, state.fuel - PLANE.fuelBurn * state.throttle * dt);
-  if (state.fuel === 0 && !state.fuelWarned) {
-    state.fuelWarned = true;
-    radio(state, "Tower", "Lantern One, tanks dry — glide her home, wind is your friend.");
-    say(state, "FUEL EMPTY — GLIDE TO RUNWAY 36", 5);
+  // Energy: throttle pushes, drag and climbing bleed, diving pays back.
+  const drag = 0.16 + (state.gearDown ? 0.05 : 0) + (state.flaps ? 0.07 : 0);
+  const targetKnots = state.throttle * WORLD.maxKnots * (1 - drag * 0.35);
+  const accel = (targetKnots - state.knots) * 0.16 - Math.sin(state.pitch) * 26;
+  state.knots = clamp(state.knots + accel * dt, 0, 215);
+
+  if (state.fuel > 0) {
+    state.fuel = Math.max(0, state.fuel - dt * (0.25 + state.throttle * 1.05));
+    if (state.fuel === 0) { radio(state, 'POST', 'Fuel dry — glide her home, pilot.'); flash(state, 'FUEL EMPTY — GLIDE HOME'); }
+  } else {
+    state.throttle = 0;
   }
 
-  // --- Heading from bank, position from heading/pitch -----------------
-  if (!state.onGround) {
-    state.heading = wrapAngle(state.heading + Math.sin(state.bank) * PLANE.turnRate * dt * authority);
-  } else if (state.speed > 4) {
-    state.heading = wrapAngle(state.heading + input.bank * dt * 0.12); // nosewheel
-  }
+  const groundHere = Math.max(terrainHeight(state.x, state.z), onRunway(state.x, state.z) ? 0 : -2);
+  const speedMs = state.knots * KNOTS_TO_MS;
 
-  const liftSpeed = state.flaps ? PLANE.stallSpeed - 6 : PLANE.stallSpeed;
-  state.stalled = !state.onGround && state.speed < liftSpeed;
-  let climb = Math.sin(state.pitch) * state.speed * 0.92;
-  if (state.stalled) climb -= (liftSpeed - state.speed) * 0.55;
-  if (state.flaps && !state.onGround) climb += 1.6;
-
-  // Thermals over sun-warmed slopes: invisible, but the vario sings.
-  const groundHere = heightAt(state.x, state.z);
-  state.inThermal =
-    !state.onGround && state.y - groundHere < 260 && groundHere > 120 && m.rain < 0.4;
-  if (state.inThermal) climb += 4.5;
-
-  state.vy = state.onGround ? 0 : climb;
-  const groundSpeed = Math.cos(state.pitch) * state.speed;
-
-  // Wind drift: the air mass moves, so the ground track crab-angles.
-  const windRad = ((state.windNow.from + 180) * Math.PI) / 180;
-  const windMs = state.windNow.knots * 0.514;
-  const windX = state.onGround ? 0 : Math.sin(windRad) * windMs;
-  const windZ = state.onGround ? 0 : Math.cos(windRad) * windMs;
-
-  state.x += (Math.sin(state.heading) * groundSpeed + windX) * dt;
-  state.z += (Math.cos(state.heading) * groundSpeed + windZ) * dt;
-  if (!state.onGround) state.y += state.vy * dt;
-  if (state.y > WORLD.ceiling) {
-    state.y = WORLD.ceiling;
-    say(state, "SERVICE CEILING — SHE WILL NOT CLIMB FURTHER", 2.4);
-  }
-
-  // --- Ground contact ---------------------------------------------------
-  const ground = Math.max(heightAt(state.x, state.z), 0);
-  const gearHeight = state.gear ? 2.2 : 0.8;
-
-  if (state.onGround) {
-    state.y = ground + gearHeight;
-    const canLift = state.speed >= (state.flaps ? PLANE.rotateSpeed - 6 : PLANE.rotateSpeed);
-    if (canLift && state.pitch > 0.06) {
-      state.onGround = false;
-      state.airborneOnce = true;
-      state.y += 1.5;
-      radio(state, "Tower", "Lantern One airborne. Rings are lit, good hunting.");
-      say(state, "AIRBORNE — THREAD THE GOLD RINGS", 3.4);
+  if (!state.airborne) {
+    // Ground roll: steering with bank keys, brake bites, rotate only with flying speed.
+    state.heading += state.bank * dt * clamp(state.knots / 40, 0, 1) * 0.35;
+    if (state.braking) state.knots = Math.max(0, state.knots - dt * 34);
+    if (state.knots < 2 && state.throttle < 0.05) state.knots = 0;
+    state.y = Math.max(2, groundHere + 2);
+    state.verticalSpeed = 0;
+    if (state.knots >= WORLD.rotateKnots - (state.flaps ? 7 : 0) && state.pitch > 0.10) {
+      state.airborne = true;
+      state.y += 1;
+      radio(state, 'TOWER', 'Airborne. Wind favours the rings — good hunting.');
+      flash(state, 'AIRBORNE — GEAR UP (G) WHEN READY');
     }
-    if (!onRunway(state.x, state.z) && state.speed > 18 && ground < 3) {
-      // Rolling off the strip into the rough at speed hurts.
-      state.hull = Math.max(0, state.hull - dt * 9);
-      state.shake = Math.max(state.shake, 0.5);
-      say(state, "ROUGH GROUND — GET BACK ON THE STRIP", 2);
-    }
-  } else if (state.y <= ground + gearHeight) {
-    state.y = ground + gearHeight;
-    touchDown(state, ground);
+    if (state.landed && state.knots === 0 && state.phase === 'fly') finishSortie(state);
+  } else {
+    // Bank turns the nose; coordinated turn rate grows with bank, shrinks with speed.
+    state.heading = wrapAngle(state.heading + (Math.tan(state.bank) * 9.81) / Math.max(speedMs, 18) * dt);
+    const lift = thermalLiftAt(state.x, state.z);
+    state.verticalSpeed = Math.sin(state.pitch) * speedMs + lift - (state.stalled ? 6.5 : 0);
+    state.y += state.verticalSpeed * dt;
+    if (state.y > WORLD.ceiling) { state.y = WORLD.ceiling; flash(state, 'SERVICE CEILING — THE POST FLIES LOWER'); }
   }
 
-  // Contrail puffs for the chase view.
-  if (!state.onGround && state.speed > 40) {
-    state.contrail.push({ x: state.x, y: state.y - 1, z: state.z, age: 0 });
-    if (state.contrail.length > 90) state.contrail.shift();
-  }
-  for (const puff of state.contrail) puff.age += dt;
-  state.contrail = state.contrail.filter((p) => p.age < 2.6);
-  state.shake = Math.max(0, state.shake - dt * 1.8);
+  // Move through the air, then let the wind push the ground track sideways.
+  const windFromRad = (w.from * Math.PI) / 180;
+  const windMs = state.windKnots * KNOTS_TO_MS;
+  state.x += (Math.sin(state.heading) * speedMs - Math.sin(windFromRad) * windMs * (state.airborne ? 1 : 0.15)) * dt;
+  state.z += (Math.cos(state.heading) * speedMs - Math.cos(windFromRad) * windMs * (state.airborne ? 1 : 0.15)) * dt;
 
-  checkRing(state);
-  checkCourseEnd(state);
-}
-
-function touchDown(state, ground) {
-  const sink = -state.vy;
-  const onStrip = onRunway(state.x, state.z);
-  const headingErr = Math.abs(wrapAngle(state.heading - WORLD.runwayHeading));
-  const headingErrBack = Math.abs(wrapAngle(state.heading - Math.PI));
-  const aligned = Math.min(headingErr, headingErrBack) < 0.35;
-
-  if (ground < 1.5 && !onStrip) {
-    return wreck(state, "Ditched in the bay. The lanterns are damp, the pilot is fine.");
-  }
-  if (!state.gear && state.speed > 30) {
-    return wreck(state, "Belly landing at speed — she dug in and slewed off.");
-  }
-  if (sink > 9) {
-    return wreck(state, "Arrived like a dropped piano. The airframe objects.");
-  }
-  if (!onStrip && state.speed > 42) {
-    return wreck(state, "Touched down in the rough too fast and ground-looped.");
-  }
-
-  state.onGround = true;
-  const hard = sink > 4.5;
-  if (hard) {
-    state.hull = Math.max(0, state.hull - (sink - 4.5) * 7);
-    state.shake = 0.9;
-    say(state, "HARD TOUCHDOWN — HULL STRAINED", 3);
-  } else if (state.airborneOnce && state.speed > 20) {
-    say(state, onStrip ? "TOUCHDOWN ON 36" : "TOUCHDOWN — OFF STRIP", 2.6);
-  }
-
-  // Grade the landing once she is slow, back at the field, course done.
-  if (onStrip && aligned && state.airborneOnce && ringsDone(state) && !state.touchdown) {
-    const centre = Math.max(0, 1 - Math.abs(state.x) / WORLD.runwayHalfWidth);
-    const gentle = clamp(1 - sink / 7, 0, 1);
-    const slow = clamp(1 - Math.max(0, state.speed - 38) / 50, 0, 1);
-    const grade = Math.round((centre * 0.35 + gentle * 0.4 + slow * 0.25) * 100);
-    state.touchdown = { grade, sink, centre, speed: state.speed };
-    award(state, "Landing on 36", 150 + grade * 3);
-    radio(state, "Tower", `Lantern One, touchdown graded ${grade}. Brake to a stop, please.`);
+  if (state.airborne) {
+    checkRings(state);
+    checkGroundContact(state, groundHere);
   }
 }
 
-function checkRing(state) {
-  const ring = currentRing(state);
-  if (!ring || state.onGround) return;
-  const dx = state.x - ring[0];
-  const dy = state.y - ring[1];
-  const dz = state.z - ring[2];
-  const dist = Math.hypot(dx, dy, dz);
-  if (dist > WORLD.ringRadius) return;
-
-  const clean = dist <= WORLD.cleanRadius;
-  state.ringIndex += 1;
-  state.ringsHit += 1;
-  if (clean) {
-    state.cleanHits += 1;
+function checkRings(state) {
+  const ring = nextRing(state);
+  if (!ring) return;
+  const dist = Math.hypot(state.x - ring.x, state.y - ring.y, state.z - ring.z);
+  if (dist > ring.radius) return;
+  ring.taken = true;
+  ring.clean = dist <= ring.radius * WORLD.cleanCentre;
+  state.ringsTaken += 1;
+  if (ring.clean) {
     state.combo += 1;
     state.bestCombo = Math.max(state.bestCombo, state.combo);
-    const bonus = 60 * state.combo;
-    award(state, "Clean-centre combo", bonus);
-    say(state, `CLEAN CENTRE ×${state.combo}  +${bonus}`, 2.6);
   } else {
     state.combo = 0;
-    say(state, `RING ${state.ringsHit} THREADED`, 2.4);
   }
-  award(state, "Gold rings", 200);
-  if (ringsDone(state)) {
-    radio(state, "Tower", "All rings threaded, Lantern One. Runway 36 is lit and waiting.");
-    say(state, "COURSE COMPLETE — LAND ON RUNWAY 36", 4.5);
-  } else if (state.ringsHit === Math.ceil(state.mission.rings.length / 2)) {
-    radio(state, "Mira (co-pilot)", "Halfway. Fuel and hull look honest, keep her smooth.");
-  }
+  const points = SCORE.ring + (ring.clean ? SCORE.cleanCentreBonus + state.combo * SCORE.comboStep : 0);
+  addLedger(state, `Ring ${ring.index + 1}${ring.clean ? ' clean centre' : ''}`, points);
+  ringChime(ring.clean, state.combo);
+  flash(state, ring.clean ? `CLEAN CENTRE ×${state.combo}  +${points}` : `RING ${ring.index + 1}  +${points}`);
+  radio(state, 'POST', state.ringsTaken === state.rings.length
+    ? 'Every parcel through. Bring her home to runway 36.'
+    : `Ring ${ring.index + 1} threaded${ring.clean ? ' dead centre' : ''}. ${state.rings.length - state.ringsTaken} to go.`);
 }
 
-function checkCourseEnd(state) {
-  if (state.hull <= 0) {
-    return wreck(state, "The airframe gave up. She settles into the grass, undignified but whole-ish.");
+function checkGroundContact(state, groundHere) {
+  const floor = Math.max(groundHere, 0) + 2;
+  if (state.y > floor) return;
+  const sink = -state.verticalSpeed;
+  const overRunway = onRunway(state.x, state.z);
+  const overWater = terrainHeight(state.x, state.z) <= 0.5 && !overRunway;
+
+  if (overWater || sink > 7.5 || Math.abs(state.bank) > 0.55 || (!state.gearDown && sink > 2.2)) {
+    state.crashed = true;
+    state.hull = Math.max(0, state.hull - (overWater ? 85 : 65));
+    state.y = floor;
+    crashSound();
+    flash(state, overWater ? 'DITCHED IN THE LAGOON' : 'HEAVY ARRIVAL — HULL BREACHED', 4);
+    radio(state, 'TOWER', 'Rescue launch away. Press R and fly it again, pilot.');
+    return;
   }
-  // Sortie complete: course done, on the strip, rolled to a stop.
-  if (
-    ringsDone(state) && state.onGround && state.touchdown &&
-    state.speed < 2.5 && state.airborneOnce
-  ) {
-    const par = state.mission.parSeconds;
-    if (state.time < par) award(state, "Beat the par time", Math.round((par - state.time) * 2));
-    award(state, "Fuel remaining", Math.round(state.fuel * 2));
-    award(state, "Hull intact", Math.round(state.hull * 1.5));
-    state.phase = "debrief";
-    radio(state, "Tower", "Shutdown approved. The festival owes you a lantern.");
-  }
-  // Stopped off-strip with the course unfinished: let them taxi/retry.
-  if (state.onGround && state.speed < 1 && state.airborneOnce && !ringsDone(state) && state.fuel <= 0) {
-    wreck(state, "Out of fuel and out of runway. A long walk back to the harbour.");
-  }
+
+  // A landing: grade it by sink, speed, centreline and whether the gear was down.
+  state.airborne = false;
+  state.landed = true;
+  state.y = floor;
+  state.pitch = 0;
+  state.bank = 0;
+  const centreline = Math.abs(state.x);
+  const gentle = sink < 1.6;
+  const fast = state.knots > 92;
+  let grade = 'Firm';
+  let points = SCORE.landingBase;
+  if (!state.gearDown) { grade = 'Belly landing'; points = 180; state.hull -= 34; }
+  else if (gentle && centreline < 7 && !fast) { grade = 'Silk'; points = SCORE.landingBase + 650; }
+  else if (sink < 3.2 && centreline < 13) { grade = 'Good'; points = SCORE.landingBase + 320; }
+  else if (sink >= 5) { grade = 'Hard'; points = 420; state.hull -= 18; }
+  if (!overRunway) { grade += ' (off-runway)'; points = Math.round(points * 0.45); }
+  state.touchdown = { grade, sink, knots: state.knots, centreline, overRunway };
+  addLedger(state, `Landing — ${grade}`, points);
+  touchdownThump(sink >= 5 || !state.gearDown);
+  flash(state, `TOUCHDOWN: ${grade.toUpperCase()} — BRAKE (B) TO A STOP`);
+  radio(state, 'TOWER', `${grade} arrival on ${overRunway ? 'runway 36' : 'the grass'}. Brake to a stop for debrief.`);
 }
 
-function wreck(state, reason) {
-  if (state.phase === "wrecked") return;
-  state.phase = "wrecked";
-  state.crashReason = reason;
-  state.shake = 1.2;
-  state.throttle = 0;
-  award(state, "Rings before the mishap", 0); // ledger keeps the story honest
+function finishSortie(state) {
+  state.phase = 'debrief';
+  const fuelPoints = Math.round(state.fuel * SCORE.fuelBonusPerUnit);
+  const hullPoints = Math.round(state.hull * SCORE.hullBonusPerUnit);
+  const timePoints = Math.max(0, Math.round((state.sortie.parSeconds - state.time) * SCORE.timeBonusPerSecond));
+  if (fuelPoints) addLedger(state, 'Fuel remaining', fuelPoints);
+  if (hullPoints) addLedger(state, 'Hull intact', hullPoints);
+  if (timePoints) addLedger(state, 'Under par time', timePoints);
+  radio(state, 'TOWER', `Sortie complete. Score ${state.score}. The lanterns approve.`);
+}
+
+export function toggleGear(state) {
+  if (!state.airborne && state.gearDown) { flash(state, 'GEAR STAYS DOWN ON THE GROUND'); return; }
+  state.gearDown = !state.gearDown;
+  flash(state, state.gearDown ? 'GEAR DOWN — THREE GREENS' : 'GEAR UP — CLEAN AIRFRAME');
 }
