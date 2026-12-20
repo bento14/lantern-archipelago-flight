@@ -1,80 +1,70 @@
-// Flight state and the sortie state machine:
-// title -> flying -> (paused) -> debrief | wrecked. One mutable object,
-// created fresh per sortie so restart is just "make a new one".
+// state.js — one sortie's mutable state and the score ledger the debrief reads.
+import { SORTIES, WORLD } from './config.js';
+import { makeRings, makeTown, makeLanterns, makePalms } from './world.js';
 
-import { MISSIONS, PLANE, WORLD } from "./config.js";
-
-export function newSortie(missionIndex) {
-  const mission = MISSIONS[missionIndex];
+export function createState(sortieIndex) {
+  const sortie = SORTIES[sortieIndex];
   return {
-    phase: "title", // title | flying | paused | debrief | wrecked
-    missionIndex,
-    mission,
-    time: 0,          // seconds since takeoff roll began
-    clock: 0,         // wall clock for animation, always ticking
-    // Aircraft, metres / m-per-second / radians. Heading 0 = north.
-    x: 0,
-    y: 8,
-    z: -WORLD.runwayHalfLength + 60,
-    heading: 0,
-    pitch: 0,
-    bank: 0,
-    speed: 0,
-    vy: 0,
-    throttle: 0,
-    gear: true,
-    flaps: false,
-    brake: false,
-    onGround: true,
-    airborneOnce: false,
-    camera: "chase", // chase | cockpit
-    mouseSteer: false,
-    fuel: PLANE.fuelCapacity,
-    hull: 100,
-    stalled: false,
-    inThermal: false,
-    // Course progress.
-    ringIndex: 0,
-    ringsHit: 0,
-    cleanHits: 0,
-    combo: 0,
-    bestCombo: 0,
-    score: 0,
-    ledger: [],       // {label, points} rows for the debrief
-    message: "",
-    messageUntil: 0,
-    radio: [],        // {who, text, until}
-    windNow: { from: mission.wind.from, knots: mission.wind.knots },
-    gustPhase: Math.random() * 100,
-    touchdown: null,  // graded landing report
-    crashReason: "",
-    shake: 0,
-    propAngle: 0,
-    contrail: [],
+    phase: 'title', // title -> fly -> debrief
+    sortieIndex,
+    sortie,
+    time: 0,
+    // Aircraft, starting lined up on runway 36 facing north.
+    x: 0, z: -WORLD.runway.length / 2 + 70, y: 2,
+    heading: 0, pitch: 0, bank: 0,
+    knots: 0, verticalSpeed: 0, throttle: 0,
+    gearDown: true, flaps: false, braking: false,
+    airborne: false, stalled: false, crashed: false, landed: false,
+    fuel: sortie.fuel, hull: 100,
+    rings: makeRings(sortie),
+    ringsTaken: 0, combo: 0, bestCombo: 0,
+    score: 0, ledger: [],
+    camera: 'chase', mouseSteer: false, paused: false,
+    windKnots: sortie.wind.knots, gustPhase: 0,
+    touchdown: null, message: '', messageUntil: 0,
+    radio: [
+      { from: 'TOWER', text: `${sortie.name}: cleared for take-off, runway 36.` },
+      { from: 'POST', text: 'Lantern mail aboard. Thread the gold rings, then come home.' },
+    ],
+    town: makeTown(),
+    lanterns: makeLanterns(),
+    palms: makePalms(),
+    rainDrops: [],
+    shotMode: null,
   };
 }
 
-export function say(state, text, seconds = 3.2) {
-  state.message = text;
-  state.messageUntil = state.clock + seconds;
+export function resetSortie(state, sortieIndex) {
+  const fresh = createState(sortieIndex);
+  fresh.phase = 'fly';
+  fresh.camera = state.camera;
+  return fresh;
 }
 
-export function radio(state, who, text) {
-  state.radio.push({ who, text, until: state.clock + 6.5 });
+export function addLedger(state, label, points) {
+  state.ledger.push({ label, points });
+  state.score += points;
+}
+
+export function radio(state, from, text) {
+  state.radio.push({ from, text });
   if (state.radio.length > 4) state.radio.shift();
 }
 
-export function award(state, label, points) {
-  state.score += points;
-  const row = state.ledger.find((r) => r.label === label);
-  if (row) row.points += points;
-  else state.ledger.push({ label, points });
+export function flash(state, text, seconds = 2.4) {
+  state.message = text;
+  state.messageUntil = state.time + seconds;
 }
 
-export function currentRing(state) {
-  return state.mission.rings[state.ringIndex] || null;
+export function nextRing(state) {
+  return state.rings.find((r) => !r.taken) || null;
 }
 
-export function ringsDone(state) {
-  return state.ringIndex >= state.mission.rings.length;
+export function objectiveText(state) {
+  if (state.crashed) return 'Aircraft down — press R to fly the sortie again';
+  if (state.landed) return 'Stopped on runway 36 — debrief below';
+  const ring = nextRing(state);
+  if (!state.airborne && state.ringsTaken === 0) return 'Throttle up (W), rotate at 65 kt, climb to ring 1';
+  if (ring) return `Thread gold ring ${ring.index + 1} of ${state.rings.length} — dashed centre pays a combo`;
+  return 'All mail delivered — return and land on runway 36, gear down, brake to a stop';
 }
