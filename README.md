@@ -4,37 +4,44 @@
 [![rank](https://make.fun/badge/best-flight-game-20261220-1200/bento14/lantern-archipelago-flight/rank.svg)](https://make.fun/bounty/best-flight-game-20261220-1200)
 [![reward](https://make.fun/badge/best-flight-game-20261220-1200/bento14/lantern-archipelago-flight/reward.svg)](https://make.fun/bounty/best-flight-game-20261220-1200)
 
-An original flight game for the [make.fun best flight game bounty](https://make.fun/bounty/best-flight-game-20261220-1200).
-You fly the festival air-mail plane — saffron spine, teal wings, glowing
-lantern pods — over an island archipelago with a harbour town, a striped
-lighthouse, a smoking volcano and one honest runway: 36.
+An original browser flight game entered in the make.fun flight-game bounty.
+You pilot the festival mail plane — saffron fuselage, teal wings, lit lantern
+pods under each wing — around an island archipelago with a harbour town, a
+striped lighthouse sweeping its beam, a smoking volcano, palm cays and one
+runway: 36.
 
-Three sorties: **Dawn Lantern Run** in first light, **Monsoon Parcel**
-through rain squalls and gusting crosswind, and **Midnight Festival Post**
-under stars with the town lit below. Thread every gold sky-ring (the
-dashed inner guide pays a clean-centre combo), mind throttle, stall,
-fuel, thermals and hull, then land on runway 36 and brake to a stop for
-a graded debrief and an itemised score ledger.
+## Sorties
+
+- **Dawn Lantern Run** — first light, a gentle sea breeze, six gold rings.
+- **Monsoon Parcel** — rain squalls, gusting crosswind drift, less fuel.
+- **Midnight Festival Post** — stars, lit windows, lanterns on the water,
+  landing by edge lights and the PAPI.
+
+Thread every gold ring (the dashed inner guide pays a clean-centre combo),
+watch throttle, stall speed, fuel, thermals and hull, then return, land on
+runway 36 and brake to a stop for a graded landing and an itemised ledger.
 
 ## Play
 
-Serve `game/` with any static HTTP server and open `index.html` in
-desktop Chrome. No network requests, no build step, no assets — every
-pixel and sound is drawn and synthesised by the game's own code.
+Serve `game/` from any static HTTP server and open `index.html` in desktop
+Chrome. No build step, no network requests, no external assets: terrain,
+aircraft, instruments and sound are all drawn and synthesised by the code.
 
-Controls: W/S throttle · ↑/↓ pitch · A/D bank · G gear · F flaps ·
-B/Space brake · C chase/cockpit camera · M mouse-steer · P pause ·
-R restart. Pick a sortie with 1/2/3 (or click its card), press ENTER
-to roll, rotate at 65 knots.
+Controls: W/S throttle, arrow keys pitch, A/D bank, G gear, F flaps,
+B or Space brake, C chase/cockpit camera, M mouse-steer, P pause, R restart.
+Choose a sortie with 1/2/3 or a click, press ENTER to roll, rotate at 65 kt.
 
 ## Layout
 
-- `game/` — the playable game (`index.html` + `src/*.js`, one job per
-  file: config, world, state, input, physics, render, hud, audio, main)
-- `main.ts` — Node 22 hand-in program; copies `game/` and
-  `screenshots/` to `/output` (or `$MAKEFUN_OUTPUT_DIR`) and writes
-  `dossier.json` via the kit's `vendor/makefun-game.ts`, unchanged
-- `screenshots/` — real renders of the game in a browser, all gameplay:
-  dawn ring, monsoon ring, midnight cockpit on final, dawn final approach
+- `game/index.html` plus `game/src/` modules with one job each: `config`
+  (sorties and constants), `world` (archipelago), `state`, `input`,
+  `physics` (fixed-timestep flight model), `render` (pseudo-3D canvas),
+  `hud` (tapes, compass, chart, debrief), `audio` (synthesised sound),
+  `main` (loop and state machine).
+- `main.ts` — Node 22 hand-in program; copies `game/` and `screenshots/` to
+  the output directory and writes `dossier.json` via the kit's
+  `vendor/makefun-game.ts`, unchanged.
+- `screenshots/` — four real gameplay renders: dawn ring, monsoon ring,
+  midnight cockpit, final approach.
 
 MIT licensed.
