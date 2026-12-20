@@ -1,119 +1,79 @@
-// Lantern Archipelago — shared constants and the three sorties.
-// One job: numbers and mission data. No drawing, no physics here.
-
+// config.js — sortie definitions, flight constants and palette for Lantern Archipelago.
 export const WORLD = {
   seaLevel: 0,
-  ceiling: 1400,          // metres; soft cap, the engine wheezes above it
-  runwayHalfWidth: 22,    // metres either side of the centreline
-  runwayHalfLength: 460,  // strip runs z = -460 .. +460 at x = 0
-  runwayHeading: 0,       // runway 36: land heading north
-  ringRadius: 46,         // gold sky-rings you thread
-  cleanRadius: 17,        // dashed inner guide: thread this for combo
+  runway: { x: 0, z: 0, heading: 0, length: 620, width: 34, name: '36' },
+  ringRadius: 46,
+  cleanCentre: 0.38,
+  stallKnots: 52,
+  rotateKnots: 65,
+  maxKnots: 168,
+  ceiling: 620,
 };
 
-export const PLANE = {
-  maxSpeed: 118,          // m/s at full throttle, level
-  stallSpeed: 26,         // below this the nose drops and she mushes
-  rotateSpeed: 34,        // liftoff speed on the strip
-  maxBank: 1.05,          // radians
-  maxPitch: 0.52,
-  turnRate: 0.85,         // heading change per radian of bank, per second
-  fuelCapacity: 100,
-  fuelBurn: 0.55,         // per second at full throttle
+export const SORTIES = [
+  {
+    id: 'dawn',
+    name: 'Dawn Lantern Run',
+    brief: 'First light over the harbour. Six gold rings, gentle sea breeze, land back on 36.',
+    skyTop: '#2e5f8a', skyMid: '#e8906f', skyLow: '#ffd9a0',
+    sea: '#1d5f74', seaFar: '#7fb3b0', land: '#3f7d4e', landDark: '#2b5a38',
+    sand: '#e8cf9a', sun: { x: 0.78, y: 0.34, r: 44, colour: '#fff3c4' },
+    wind: { from: 300, knots: 6, gust: 2 }, rain: 0, stars: 0, townLights: 0.35,
+    fuel: 100, parSeconds: 300, ringAlt: [120, 165, 210, 150, 240, 130],
+  },
+  {
+    id: 'monsoon',
+    name: 'Monsoon Parcel',
+    brief: 'Rain squalls and a gusting crosswind. Keep speed on, mind the drift, deliver dry.',
+    skyTop: '#243447', skyMid: '#4a6076', skyLow: '#8fa5ad',
+    sea: '#173e4f', seaFar: '#4d7180', land: '#2e5f42', landDark: '#1f4530',
+    sand: '#c9b183', sun: { x: 0.2, y: 0.2, r: 30, colour: '#dfe8ea' },
+    wind: { from: 250, knots: 17, gust: 9 }, rain: 1, stars: 0, townLights: 0.7,
+    fuel: 88, parSeconds: 330, ringAlt: [100, 140, 185, 125, 205, 110],
+  },
+  {
+    id: 'midnight',
+    name: 'Midnight Festival Post',
+    brief: 'Stars, lit windows, lanterns on the water. Fly the rings by glow, land by the PAPI.',
+    skyTop: '#060d24', skyMid: '#12264d', skyLow: '#2b4a73',
+    sea: '#0a2c44', seaFar: '#1d4a66', land: '#173d2c', landDark: '#0f2c20',
+    sand: '#8d7c5c', sun: { x: 0.82, y: 0.16, r: 26, colour: '#f4f1de' },
+    wind: { from: 40, knots: 8, gust: 3 }, rain: 0, stars: 1, townLights: 1,
+    fuel: 94, parSeconds: 315, ringAlt: [135, 180, 225, 160, 255, 145],
+  },
+];
+
+export const PALETTE = {
+  saffron: '#f2a541', teal: '#14707c', tealDark: '#0d4d57', cream: '#fff4d6',
+  gold: '#ffcf4d', ink: '#10202e', panel: 'rgba(10,24,36,0.72)',
+  panelEdge: 'rgba(255,220,150,0.55)', good: '#7be495', warn: '#ffb454', bad: '#ff6b5e',
 };
 
-// Each sortie: its own light, weather, ring course and cargo story.
-// Ring positions are [x east, altitude, z north] in metres.
-export const MISSIONS = [
-  {
-    id: "dawn",
-    name: "Dawn Lantern Run",
-    cargo: "12 paper lanterns for the harbour festival",
-    brief: "Thread every gold ring over the waking islands, then put her down on runway 36.",
-    timeOfDay: 0.30,      // 0 midnight .. 0.5 noon .. 1 midnight
-    wind: { from: 300, knots: 6, gust: 3 },
-    rain: 0,
-    fog: 0.10,
-    rings: [
-      [0, 190, 1500], [900, 300, 1900], [1750, 340, 1100],
-      [1800, 265, 250], [950, 230, -650], [380, 200, -950],
-    ],
-    parSeconds: 210,
-  },
-  {
-    id: "monsoon",
-    name: "Monsoon Parcel",
-    cargo: "medicine crates for the lighthouse keepers",
-    brief: "Gusts, rain squalls and a crosswind on final. Rings first, pride second, runway 36 last.",
-    timeOfDay: 0.52,
-    wind: { from: 250, knots: 17, gust: 11 },
-    rain: 0.85,
-    fog: 0.34,
-    rings: [
-      [-350, 220, 1650], [-1150, 335, 2150], [-2050, 525, 1250],
-      [-1850, 305, 150], [-1050, 245, -650], [-380, 205, -1000],
-    ],
-    parSeconds: 240,
-  },
-  {
-    id: "midnight",
-    name: "Midnight Festival Post",
-    cargo: "firework fuses, handle like eggs",
-    brief: "A starlit archipelago, festival lights below, one lit runway. Bring the fuses home dry.",
-    timeOfDay: 0.97,
-    wind: { from: 80, knots: 9, gust: 5 },
-    rain: 0,
-    fog: 0.06,
-    rings: [
-      [300, 285, 1750], [1150, 435, 2300], [2050, 475, 1250],
-      [1950, 365, 150], [1050, 300, -700], [420, 240, -1050],
-    ],
-    parSeconds: 225,
-  },
-];
+export const SCORE = {
+  ring: 400, cleanCentreBonus: 250, comboStep: 60,
+  landingBase: 900, fuelBonusPerUnit: 6, hullBonusPerUnit: 5, timeBonusPerSecond: 3,
+};
 
-// Palette stops keyed by timeOfDay; render.js lerps between neighbours.
-export const SKY_STOPS = [
-  { t: 0.00, top: [7, 12, 34], mid: [18, 30, 66], low: [38, 52, 92], sun: [220, 228, 255] },
-  { t: 0.25, top: [42, 62, 118], mid: [214, 128, 92], low: [252, 196, 128], sun: [255, 190, 110] },
-  { t: 0.50, top: [52, 116, 196], mid: [126, 184, 228], low: [206, 234, 246], sun: [255, 246, 214] },
-  { t: 0.75, top: [48, 52, 110], mid: [222, 110, 84], low: [250, 176, 108], sun: [255, 160, 92] },
-  { t: 1.00, top: [7, 12, 34], mid: [18, 30, 66], low: [38, 52, 92], sun: [220, 228, 255] },
-];
-
-export const CONTROLS = [
-  ["W / S", "throttle"],
-  ["↑ / ↓", "pitch"],
-  ["A / D", "bank"],
-  ["G", "gear"],
-  ["F", "flaps"],
-  ["B / Space", "brake"],
-  ["C", "chase / cockpit"],
-  ["M", "mouse steer"],
-  ["P", "pause"],
-  ["R", "restart"],
-];
-
-export function clamp(v, lo, hi) {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-export function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
+export function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+export function lerp(a, b, t) { return a + (b - a) * t; }
 export function wrapAngle(a) {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
 }
-
 export function headingDeg(rad) {
-  const d = ((rad * 180) / Math.PI) % 360;
-  return (d + 360) % 360;
+  const d = (rad * 180) / Math.PI;
+  return ((d % 360) + 360) % 360;
 }
-
 export function compassName(deg) {
-  const names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  const names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   return names[Math.round(deg / 45) % 8];
+}
+// Deterministic pseudo-random so every sortie layout is stable between runs.
+export function seeded(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
 }
