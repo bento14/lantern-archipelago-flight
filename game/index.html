@@ -4,39 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lantern Archipelago — Festival Air-Mail</title>
-<meta name="description" content="A flight game: thread gold rings over an island archipelago at dawn, in a monsoon, and at midnight, then land on runway 36.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cellipse cx='16' cy='17' rx='10' ry='13' fill='%23ffb02e'/%3E%3Crect x='11' y='2' width='10' height='4' rx='2' fill='%230f6f6a'/%3E%3C/svg%3E">
 <style>
-  html, body {
-    margin: 0;
-    height: 100%;
-    overflow: hidden;
-    background: #0a1220;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  }
-  #game {
-    position: fixed;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    display: block;
-    touch-action: none;
-    cursor: crosshair;
-  }
-  /* Read aloud, never shown: the status line screen readers announce. */
-  #status {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1626; }
+  #sky { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  #hint {
+    position: fixed; left: 50%; bottom: 8px; transform: translateX(-50%);
+    font: 12px/1.4 system-ui, sans-serif; color: rgba(255,244,214,.82);
+    text-shadow: 0 1px 3px rgba(0,0,0,.7); pointer-events: none; white-space: nowrap;
   }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Lantern Archipelago flight game. W and S throttle, arrow keys pitch, A and D bank, G gear, F flaps, C camera, Enter to fly."></canvas>
-<p id="status" role="status" aria-live="polite"></p>
+<canvas id="sky" width="1280" height="800"></canvas>
+<div id="hint">W/S throttle · ↑/↓ pitch · A/D bank · G gear · F flaps · B brake · C camera · M mouse-steer · P pause · R restart</div>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>
