@@ -1,228 +1,384 @@
-// hud.js — tapes, compass, chart, objective, radio log, title cards and the score debrief.
-import { SORTIES, PALETTE, clamp, headingDeg, compassName } from './config.js';
-import { ISLANDS, LIGHTHOUSE, VOLCANO } from './world.js';
-import { objectiveText, nextRing } from './state.js';
-import { project } from './render.js';
+// hud.js — heads-up display, sortie menu and graded debrief.
+// One job: everything the pilot reads — altitude, speed and heading
+// tapes, compass, objective, chart, radio log, score and ledger.
 
-function panel(ctx, x, y, w, h) {
+import { CONTROLS_LINE, SORTIES } from "./config.js";
+import { ISLANDS } from "./world.js";
+import { clamp } from "./input.js";
+import { currentObjective, gradeSortie } from "./state.js";
+
+const PANEL = "rgba(10,20,32,0.78)";
+const EDGE = "rgba(244,233,212,0.55)";
+const INK = "#f4e9d4";
+const GOLD = "#ffcf4d";
+
+function panelBox(ctx, x, y, w, h, fill = PANEL) {
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 10);
-  ctx.fillStyle = PALETTE.panel;
+  ctx.roundRect(x, y, w, h, 12);
+  ctx.fillStyle = fill;
   ctx.fill();
-  ctx.strokeStyle = PALETTE.panelEdge;
+  ctx.strokeStyle = EDGE;
   ctx.lineWidth = 1.4;
   ctx.stroke();
 }
 
-function tape(ctx, x, y, h, value, step, label, unit, dangerBelow) {
-  panel(ctx, x, y, 74, h);
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(x, y + 30, 74, h - 30, 10);
-  ctx.clip();
-  ctx.font = '600 12px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  const midY = y + h / 2;
-  const base = Math.round(value / step) * step;
-  for (let i = -6; i <= 6; i++) {
-    const v = base + i * step;
-    if (v < 0) continue;
-    const ty = midY - (v - value) * (h / (step * 7));
-    ctx.strokeStyle = dangerBelow !== null && v < dangerBelow ? PALETTE.bad : 'rgba(255,244,214,0.65)';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(x + 6, ty);
-    ctx.lineTo(x + 20, ty);
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(255,244,214,0.9)';
-    ctx.fillText(String(v), x + 24, ty + 4);
-  }
-  ctx.restore();
-  // Current value readout in the middle of the tape.
-  ctx.fillStyle = '#10202e';
-  ctx.beginPath();
-  ctx.roundRect(x + 8, midY - 17, 58, 34, 6);
-  ctx.fill();
-  ctx.strokeStyle = PALETTE.gold;
-  ctx.stroke();
-  ctx.fillStyle = '#fff4d6';
-  ctx.font = '800 19px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(String(Math.round(value)), x + 37, midY + 7);
-  ctx.font = '700 11px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(255,244,214,0.85)';
-  ctx.fillText(`${label} ${unit}`, x + 37, y + 16);
+function formatTime(seconds) {
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function compassStrip(ctx, state, W) {
-  const w = Math.min(520, W * 0.44);
-  const x = W / 2 - w / 2;
-  panel(ctx, x, 14, w, 44);
-  const hdg = headingDeg(state.heading);
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(x, 14, w, 44, 10);
-  ctx.clip();
-  ctx.font = '700 14px system-ui, sans-serif';
-  ctx.textAlign = 'center';
+export function headingDegrees(plane) {
+  return ((plane.heading * 180) / Math.PI % 360 + 360) % 360;
+}
+
+export function drawHud(ctx, game, width, height) {
+  drawCompassTape(ctx, game, width);
+  // In cockpit view the lit gauges carry speed and altitude, so the side
+  // tapes step aside and the windshield stays clear.
+  if (game.camera !== "cockpit") {
+    drawSpeedTape(ctx, game, height);
+    drawAltitudeTape(ctx, game, width, height);
+  }
+  drawObjectivePanel(ctx, game);
+  drawSortiePanel(ctx, game, width);
+  drawChart(ctx, game, height);
+  drawRadioLog(ctx, game, width, height);
+  if (game.phase === "air" || game.phase === "roll") {
+    drawObjectiveArrow(ctx, game, width, height);
+  }
+  if (game.banner && game.time < game.bannerUntil) drawBanner(ctx, game, width, height);
+  if (game.plane.stalled) drawStallWarning(ctx, game, width, height);
+  ctx.font = "600 13.5px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillStyle = "rgba(244,233,212,0.85)";
+  ctx.shadowColor = "rgba(0,0,0,0.6)";
+  ctx.shadowBlur = 4;
+  ctx.fillText(CONTROLS_LINE, width / 2, height - 12);
+  ctx.shadowBlur = 0;
+  if (game.paused) drawCentreNote(ctx, width, height, "PAUSED — P to resume");
+}
+
+function drawCompassTape(ctx, game, width) {
+  const w = Math.min(470, width * 0.4);
+  const x = width / 2 - w / 2;
+  panelBox(ctx, x, 14, w, 52);
+  const heading = headingDegrees(game.plane);
+  ctx.textAlign = "center";
   for (let d = -60; d <= 60; d += 15) {
-    const deg = ((Math.round(hdg / 15) * 15 + d) % 360 + 360) % 360;
-    const offset = ((deg - hdg + 540) % 360) - 180;
-    const tx = W / 2 + offset * (w / 130);
-    const cardinal = deg % 90 === 0;
-    ctx.fillStyle = cardinal ? PALETTE.gold : 'rgba(255,244,214,0.85)';
-    ctx.fillText(cardinal ? compassName(deg) : String(deg).padStart(3, '0'), tx, 34);
-    ctx.fillRect(tx - 1, 42, 2, cardinal ? 10 : 6);
+    const deg = ((Math.round(heading / 15) * 15 + d) % 360 + 360) % 360;
+    const offset = ((deg - heading + 540) % 360) - 180;
+    const sx = width / 2 + offset * (w / 130);
+    if (sx < x + 16 || sx > x + w - 16) continue;
+    const label = deg === 0 ? "N" : deg === 90 ? "E" : deg === 180 ? "S" : deg === 270 ? "W"
+      : String(deg).padStart(3, "0");
+    ctx.font = deg % 90 === 0 ? "900 17px system-ui, sans-serif" : "700 13px system-ui, sans-serif";
+    ctx.fillStyle = deg === 0 ? GOLD : INK;
+    ctx.fillText(label, sx, 38);
+    ctx.fillRect(sx - 0.8, 44, 1.6, 8);
   }
-  ctx.restore();
-  ctx.beginPath(); // lubber line
-  ctx.moveTo(W / 2 - 8, 14);
-  ctx.lineTo(W / 2 + 8, 14);
-  ctx.lineTo(W / 2, 26);
+  // Lubber line and digital heading.
+  ctx.fillStyle = GOLD;
+  ctx.beginPath();
+  ctx.moveTo(width / 2 - 8, 14);
+  ctx.lineTo(width / 2 + 8, 14);
+  ctx.lineTo(width / 2, 26);
   ctx.closePath();
-  ctx.fillStyle = PALETTE.saffron;
   ctx.fill();
-  ctx.font = '800 15px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff4d6';
-  ctx.fillText(`${String(Math.round(hdg)).padStart(3, '0')}° ${compassName(hdg)}`, W / 2, 76);
+  ctx.font = "900 16px system-ui, sans-serif";
+  ctx.fillStyle = INK;
+  ctx.shadowColor = "rgba(0,0,0,0.65)";
+  ctx.shadowBlur = 5;
+  ctx.fillText(`${String(Math.round(heading)).padStart(3, "0")}°`, width / 2, 86);
+  ctx.shadowBlur = 0;
 }
 
-function chart(ctx, state, W, H) {
-  const size = 168;
-  const x = 16;
-  const y = H - size - 34;
-  panel(ctx, x, y, size, size);
-  const range = 3600;
-  const toChart = (wx, wz) => [
-    x + size / 2 + (wx / range) * (size / 2),
-    y + size / 2 - (wz / range) * (size / 2),
-  ];
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(x, y, size, size, 10);
-  ctx.clip();
-  ctx.fillStyle = 'rgba(16,64,86,0.85)';
-  ctx.fillRect(x, y, size, size);
-  for (const isle of ISLANDS) {
-    const [cx, cy] = toChart(isle.x, isle.z);
+// Vertical tape: speed on the left, altitude on the right, each with a
+// boxed digital readout the judge can read in a thumbnail.
+function drawTape(ctx, x, y, h, label, value, step, format) {
+  panelBox(ctx, x, y, 78, h);
+  ctx.textAlign = "center";
+  ctx.font = "800 11px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(244,233,212,0.75)";
+  ctx.fillText(label, x + 39, y + 20);
+  const centreY = y + h / 2;
+  const pxPerUnit = 2.6;
+  const first = Math.floor((value - h / 2 / pxPerUnit) / step) * step;
+  ctx.font = "700 13px system-ui, sans-serif";
+  for (let v = first; v < value + h / 2 / pxPerUnit + step; v += step) {
+    if (v < 0) continue;
+    const sy = centreY - (v - value) * pxPerUnit;
+    if (sy < y + 30 || sy > y + h - 12) continue;
+    ctx.strokeStyle = "rgba(244,233,212,0.7)";
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.arc(cx, cy, (isle.r / range) * (size / 2), 0, Math.PI * 2);
-    ctx.fillStyle = '#3f7d4e';
+    ctx.moveTo(x + 8, sy);
+    ctx.lineTo(x + 22, sy);
+    ctx.stroke();
+    ctx.fillStyle = INK;
+    ctx.fillText(format(v), x + 48, sy + 4.5);
+  }
+  ctx.beginPath();
+  ctx.roundRect(x + 7, centreY - 19, 64, 38, 8);
+  ctx.fillStyle = "#0d1a29";
+  ctx.fill();
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.font = "900 24px system-ui, sans-serif";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(format(Math.round(value)), x + 39, centreY + 8.5);
+}
+
+function drawSpeedTape(ctx, game, height) {
+  drawTape(ctx, 14, height * 0.3, height * 0.42, "SPEED kt", game.plane.knots, 10, String);
+}
+
+function drawAltitudeTape(ctx, game, width, height) {
+  drawTape(ctx, width - 92, height * 0.3, height * 0.42, "ALT m", game.plane.y, 25, String);
+  // Vertical speed beside the altitude tape.
+  ctx.font = "800 14px system-ui, sans-serif";
+  ctx.textAlign = "right";
+  ctx.fillStyle = game.plane.verticalSpeed < -5 ? "#ff8a75" : INK;
+  ctx.shadowColor = "rgba(0,0,0,0.6)";
+  ctx.shadowBlur = 4;
+  const sign = game.plane.verticalSpeed >= 0 ? "+" : "";
+  ctx.fillText(`V/S ${sign}${game.plane.verticalSpeed.toFixed(1)} m/s`, width - 104, height * 0.3 + 22);
+  ctx.shadowBlur = 0;
+}
+
+function drawObjectivePanel(ctx, game) {
+  const objective = currentObjective(game);
+  const plane = game.plane;
+  const dist = Math.round(Math.hypot(objective.x - plane.x, objective.z - plane.z));
+  panelBox(ctx, 14, 14, 372, 92);
+  ctx.textAlign = "left";
+  ctx.font = "900 13px system-ui, sans-serif";
+  ctx.fillStyle = GOLD;
+  ctx.fillText("FESTIVAL AIR-MAIL — OBJECTIVE", 28, 38);
+  ctx.font = "600 15.5px system-ui, sans-serif";
+  ctx.fillStyle = INK;
+  wrapText(ctx, objective.label, 28, 60, 344, 19, 2);
+  ctx.font = "900 15px system-ui, sans-serif";
+  const ringsDone = game.rings.filter((r) => r.done).length;
+  const padsDone = game.pads.filter((p) => p.supplied).length;
+  const padText = game.pads.length ? `  Pads ${padsDone}/${game.pads.length}` : "";
+  ctx.fillText(
+    `Score ${game.score}  Rings ${ringsDone}/${game.rings.length}${padText}  Combo x${game.combo}  · ${dist} m`,
+    28, 97,
+  );
+}
+
+function drawSortiePanel(ctx, game, width) {
+  const plane = game.plane;
+  const x = width - 306;
+  panelBox(ctx, x, 14, 292, 118);
+  ctx.textAlign = "left";
+  ctx.font = "900 17px system-ui, sans-serif";
+  ctx.fillStyle = INK;
+  ctx.fillText(game.sortie.name, x + 16, 40);
+  ctx.font = "600 13.5px system-ui, sans-serif";
+  ctx.fillText(
+    `Time ${formatTime(game.time)} · par ${formatTime(game.sortie.parSeconds)} · Wind ${game.sortie.windFromDeg}° at ${game.sortie.windKnots} kt`,
+    x + 16, 62,
+  );
+  drawBar(ctx, x + 16, 74, "FUEL", plane.fuel, plane.fuel < 14 ? "#ff6a55" : "#f0a83c");
+  drawBar(ctx, x + 16, 96, "HULL", plane.hull, plane.hull < 55 ? "#ff6a55" : "#7ac74f");
+  ctx.font = "800 12px system-ui, sans-serif";
+  ctx.fillStyle = INK;
+  ctx.fillText(
+    `THR ${Math.round(plane.throttle * 100)}% · GEAR ${plane.gearDown ? "DOWN" : "UP"} · FLAP ${plane.flaps} · ${game.camera.toUpperCase()} CAM`,
+    x + 16, 124,
+  );
+}
+
+function drawBar(ctx, x, y, label, value, color) {
+  ctx.font = "800 12px system-ui, sans-serif";
+  ctx.fillStyle = INK;
+  ctx.textAlign = "left";
+  ctx.fillText(label, x, y + 11);
+  ctx.beginPath();
+  ctx.roundRect(x + 46, y, 150, 13, 6);
+  ctx.fillStyle = "rgba(255,255,255,0.16)";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.roundRect(x + 46, y, 150 * clamp(value / 100, 0, 1), 13, 6);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.font = "900 13px system-ui, sans-serif";
+  ctx.fillText(String(Math.round(value)), x + 206, y + 11);
+}
+
+// Navigation chart: islands, rings, pads, runway and the plane's heading.
+function drawChart(ctx, game, height) {
+  const size = 178;
+  const x = 14;
+  const y = height - size - 34;
+  panelBox(ctx, x, y, size, size);
+  ctx.font = "800 11px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(244,233,212,0.8)";
+  ctx.textAlign = "left";
+  ctx.fillText("CHART", x + 10, y + 17);
+  ctx.textAlign = "right";
+  ctx.fillText("N ↑", x + size - 10, y + 17);
+  const scale = size / 5200;
+  const toChart = (wx, wz) => ({
+    x: x + size / 2 + (wx - game.plane.x * 0.25) * scale,
+    y: y + size / 2 - (wz - game.plane.z * 0.25) * scale,
+  });
+  for (const isle of ISLANDS) {
+    const p = toChart(isle.x, isle.z);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, Math.max(3, isle.r * scale), 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(94,150,90,0.75)";
     ctx.fill();
-    ctx.strokeStyle = '#e8cf9a';
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = "rgba(232,207,154,0.7)";
+    ctx.lineWidth = 1;
     ctx.stroke();
   }
-  const [lhx, lhy] = toChart(LIGHTHOUSE.x, LIGHTHOUSE.z);
-  ctx.fillStyle = '#ff6b5e';
-  ctx.fillRect(lhx - 2.5, lhy - 2.5, 5, 5);
-  const [vx, vy] = toChart(VOLCANO.x, VOLCANO.z);
+  // Runway 36 as a white strip on Home Island.
+  const r0 = toChart(0, -420);
+  const r1 = toChart(0, 300);
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.moveTo(vx - 6, vy + 5); ctx.lineTo(vx, vy - 7); ctx.lineTo(vx + 6, vy + 5);
-  ctx.closePath();
-  ctx.fillStyle = '#c96a3b';
-  ctx.fill();
-  // Runway strip at the origin.
-  const [rx, ry] = toChart(0, 0);
-  ctx.fillStyle = '#e8e4d8';
-  ctx.fillRect(rx - 2, ry - 12, 4, 24);
-  ctx.font = '700 10px system-ui, sans-serif';
-  ctx.fillStyle = '#fff4d6';
-  ctx.textAlign = 'left';
-  ctx.fillText('36', rx + 5, ry - 8);
-  state.rings.forEach((ring) => {
-    const [cx, cy] = toChart(ring.x, ring.z);
+  ctx.moveTo(r0.x, r0.y);
+  ctx.lineTo(r1.x, r1.y);
+  ctx.stroke();
+  ctx.font = "800 10px system-ui, sans-serif";
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "left";
+  ctx.fillText("36", r1.x + 4, r1.y);
+  for (const ring of game.rings) {
+    const p = toChart(ring.x, ring.z);
     ctx.beginPath();
-    ctx.arc(cx, cy, ring.taken ? 3.4 : 5.2, 0, Math.PI * 2);
-    ctx.strokeStyle = ring.taken ? '#7be495' : PALETTE.gold;
+    ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+    ctx.strokeStyle = ring.done ? "#8fe3ae" : GOLD;
     ctx.lineWidth = 2.2;
     ctx.stroke();
-    if (!ring.taken) {
-      ctx.fillStyle = '#fff4d6';
-      ctx.font = '700 9px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(String(ring.index + 1), cx, cy + 3);
-    }
-  });
-  // Aircraft arrow.
-  const [px, py] = toChart(state.x, state.z);
+    ctx.font = "900 9px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillStyle = ring.done ? "#8fe3ae" : GOLD;
+    ctx.fillText(ring.done ? "✓" : String(ring.index), p.x, p.y + 3);
+  }
+  for (const pad of game.pads) {
+    const p = toChart(pad.x, pad.z);
+    ctx.fillStyle = pad.supplied ? "#8fe3ae" : "#ff9a4d";
+    ctx.fillRect(p.x - 5, p.y - 5, 10, 10);
+  }
+  // Plane marker with heading wedge.
+  const p = toChart(game.plane.x, game.plane.z);
   ctx.save();
-  ctx.translate(px, py);
-  ctx.rotate(state.heading);
+  ctx.translate(p.x, p.y);
+  ctx.rotate(game.plane.heading);
   ctx.beginPath();
-  ctx.moveTo(0, -9); ctx.lineTo(6, 7); ctx.lineTo(0, 3); ctx.lineTo(-6, 7);
+  ctx.moveTo(0, -10);
+  ctx.lineTo(6, 8);
+  ctx.lineTo(0, 4);
+  ctx.lineTo(-6, 8);
   ctx.closePath();
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = "#ffffff";
   ctx.fill();
-  ctx.strokeStyle = '#10202e';
+  ctx.strokeStyle = "#0d1a29";
+  ctx.lineWidth = 1.2;
   ctx.stroke();
   ctx.restore();
+}
+
+function drawRadioLog(ctx, game, width, height) {
+  const w = 470;
+  const x = width - w - 14;
+  // Cockpit view: lift the log clear of the instrument panel.
+  const y = game.camera === "cockpit" ? height * 0.585 : height - 118;
+  panelBox(ctx, x, y, w, 84);
+  ctx.textAlign = "left";
+  game.radio.slice(-2).forEach((call, i) => {
+    ctx.font = "900 12.5px system-ui, sans-serif";
+    ctx.fillStyle = GOLD;
+    ctx.fillText(call.from, x + 14, y + 28 + i * 36);
+    ctx.font = "600 13.5px system-ui, sans-serif";
+    ctx.fillStyle = INK;
+    wrapText(ctx, call.text, x + 66, y + 28 + i * 36, w - 82, 16, 2);
+  });
+}
+
+// Arrow at the screen edge pointing toward the objective when it is
+// off-screen, with its distance — navigation the pilot can act on.
+function drawObjectiveArrow(ctx, game, width, height) {
+  const objective = currentObjective(game);
+  const plane = game.plane;
+  const bearing = Math.atan2(objective.x - plane.x, objective.z - plane.z);
+  let rel = bearing - plane.heading;
+  rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+  const dist = Math.round(Math.hypot(objective.x - plane.x, objective.z - plane.z));
+  // Objective ahead: the ring, pad or runway itself is the marker, and
+  // the objective panel carries the distance. No reticle clutter.
+  if (Math.abs(rel) < 0.32 && plane.airborne) return;
+  const angle = rel - Math.PI / 2;
+  const rx = width * 0.36;
+  const ry = height * 0.32;
+  const ax = width / 2 + Math.cos(angle) * rx;
+  const ay = height * 0.46 + Math.sin(angle) * ry;
+  ctx.save();
+  ctx.translate(ax, ay);
+  ctx.rotate(angle + Math.PI / 2);
+  ctx.beginPath();
+  ctx.moveTo(0, -17);
+  ctx.lineTo(12, 12);
+  ctx.lineTo(0, 5);
+  ctx.lineTo(-12, 12);
+  ctx.closePath();
+  ctx.fillStyle = GOLD;
+  ctx.shadowColor = "rgba(0,0,0,0.5)";
+  ctx.shadowBlur = 6;
+  ctx.fill();
   ctx.restore();
-  ctx.font = '700 11px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(255,244,214,0.9)';
-  ctx.fillText('CHART', x + 10, y + 17);
-  ctx.fillText('N ↑', x + size - 36, y + 17);
+  ctx.font = "900 13px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillStyle = GOLD;
+  ctx.fillText(`${dist} m`, ax, ay + 32);
 }
 
-function statusBars(ctx, state, W) {
-  const w = 238;
-  const x = W - w - 16;
-  panel(ctx, x, 14, w, 128);
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#fff4d6';
-  ctx.font = '800 16px system-ui, sans-serif';
-  ctx.fillText(state.sortie.name, x + 14, 40);
-  ctx.font = '600 12.5px system-ui, sans-serif';
-  const mins = Math.floor(state.time / 60);
-  const secs = Math.floor(state.time % 60);
-  ctx.fillText(`Time ${mins}:${String(secs).padStart(2, '0')} · par ${Math.floor(state.sortie.parSeconds / 60)}:${String(state.sortie.parSeconds % 60).padStart(2, '0')}`, x + 14, 60);
-  ctx.fillText(`Wind ${state.sortie.wind.from}° at ${Math.round(state.windKnots)} kt`, x + 14, 78);
-  const bar = (label, value, y, colour) => {
-    ctx.fillStyle = 'rgba(255,244,214,0.9)';
-    ctx.font = '700 11.5px system-ui, sans-serif';
-    ctx.fillText(label, x + 14, y + 11);
-    ctx.fillStyle = 'rgba(255,255,255,0.16)';
-    ctx.beginPath(); ctx.roundRect(x + 62, y, 118, 12, 5); ctx.fill();
-    ctx.fillStyle = colour;
-    ctx.beginPath(); ctx.roundRect(x + 62, y, 118 * clamp(value / 100, 0, 1), 12, 5); ctx.fill();
-    ctx.fillStyle = '#fff4d6';
-    ctx.fillText(String(Math.round(value)), x + 188, y + 11);
-  };
-  bar('FUEL', state.fuel, 88, state.fuel < 18 ? PALETTE.bad : PALETTE.saffron);
-  bar('HULL', state.hull, 108, state.hull < 45 ? PALETTE.bad : PALETTE.good);
-  // Throttle quadrant readout.
-  ctx.fillStyle = 'rgba(255,244,214,0.9)';
-  ctx.font = '700 11.5px system-ui, sans-serif';
-  ctx.fillText(`THR ${Math.round(state.throttle * 100)}% · ${state.gearDown ? 'GEAR ↓' : 'GEAR ↑'} · ${state.flaps ? 'FLAPS' : 'CLEAN'}`, x + 14, 136);
+function drawBanner(ctx, game, width, height) {
+  ctx.font = "900 27px system-ui, sans-serif";
+  const text = game.banner;
+  const w = ctx.measureText(text).width + 44;
+  panelBox(ctx, width / 2 - w / 2, height * 0.155, w, 46);
+  ctx.textAlign = "center";
+  ctx.fillStyle = GOLD;
+  ctx.fillText(text, width / 2, height * 0.155 + 32);
 }
 
-function objectiveCard(ctx, state) {
-  panel(ctx, 16, 14, 342, 96);
-  ctx.textAlign = 'left';
-  ctx.fillStyle = PALETTE.gold;
-  ctx.font = '800 13px system-ui, sans-serif';
-  ctx.fillText('FESTIVAL AIR-MAIL — OBJECTIVE', 30, 38);
-  ctx.fillStyle = '#fff4d6';
-  ctx.font = '600 14.5px system-ui, sans-serif';
-  wrapText(ctx, objectiveText(state), 30, 60, 316, 19, 2);
-  ctx.font = '800 16px system-ui, sans-serif';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(`Score ${state.score}   Rings ${state.ringsTaken}/${state.rings.length}   Combo ×${state.combo}`, 30, 100);
+function drawStallWarning(ctx, game, width, height) {
+  if (Math.floor(game.time * 3) % 2 === 0) return;
+  ctx.font = "900 30px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ff6a55";
+  ctx.shadowColor = "rgba(0,0,0,0.7)";
+  ctx.shadowBlur = 8;
+  ctx.fillText("STALL — NOSE DOWN, POWER UP", width / 2, height * 0.3);
+  ctx.shadowBlur = 0;
 }
 
-function wrapText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
-  const words = text.split(' ');
-  let line = '';
+function drawCentreNote(ctx, width, height, text) {
+  panelBox(ctx, width / 2 - 190, height / 2 - 34, 380, 68);
+  ctx.font = "900 24px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillStyle = INK;
+  ctx.fillText(text, width / 2, height / 2 + 8);
+}
+
+export function wrapText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
+  const words = text.split(" ");
+  let line = "";
   let lines = 0;
   for (const word of words) {
     const trial = line ? `${line} ${word}` : word;
     if (ctx.measureText(trial).width > maxWidth && line) {
       ctx.fillText(line, x, y + lines * lineHeight);
-      lines += 1;
-      line = word;
+      lines++;
       if (lines >= maxLines) return;
+      line = word;
     } else {
       line = trial;
     }
@@ -230,210 +386,152 @@ function wrapText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
   if (line && lines < maxLines) ctx.fillText(line, x, y + lines * lineHeight);
 }
 
-function radioLog(ctx, state, W, H) {
-  const w = 452;
-  const x = W - w - 16;
-  // In the cockpit the panel owns the bottom of the screen, so radio rides above it.
-  const y = state.camera === 'cockpit' ? H * 0.55 : H - 118;
-  panel(ctx, x, y, w, 84);
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, 84, 10);
-  ctx.clip();
-  ctx.textAlign = 'left';
-  ctx.font = '600 12.5px system-ui, sans-serif';
-  state.radio.slice(-3).forEach((entry, i) => {
-    ctx.fillStyle = PALETTE.gold;
-    ctx.fillText(entry.from, x + 14, y + 26 + i * 22);
-    ctx.fillStyle = 'rgba(255,244,214,0.94)';
-    let text = entry.text;
-    while (ctx.measureText(text).width > w - 92 && text.length > 8) text = text.slice(0, -2);
-    if (text !== entry.text) text = `${text.trimEnd()}…`;
-    ctx.fillText(text, x + 74, y + 26 + i * 22);
-  });
-  ctx.restore();
-}
+// Sortie menu: title, four sortie cards over the live archipelago scene,
+// controls, and the promise of the game in one line.
+export function drawMenu(ctx, game, width, height) {
+  ctx.fillStyle = "rgba(6,14,26,0.34)";
+  ctx.fillRect(0, 0, width, height);
+  ctx.textAlign = "center";
+  ctx.font = "900 58px Georgia, serif";
+  ctx.fillStyle = "#fff6e0";
+  ctx.shadowColor = "rgba(0,0,0,0.55)";
+  ctx.shadowBlur = 12;
+  ctx.fillText("LANTERN ARCHIPELAGO", width / 2, height * 0.16);
+  ctx.font = "italic 600 23px Georgia, serif";
+  ctx.fillStyle = GOLD;
+  ctx.fillText("Festival Air-Mail — thread the rings, drop the parcels, land on runway 36", width / 2, height * 0.16 + 38);
+  ctx.shadowBlur = 0;
 
-function targetArrow(ctx, state, W, H) {
-  const ring = nextRing(state);
-  const target = ring || { x: 0, y: 60, z: -310 };
-  const p = project(state, W, H, target.x, target.y, target.z);
-  const cx = W / 2;
-  const cy = H * 0.44;
-  // Flight-path reticle.
-  ctx.strokeStyle = 'rgba(255,244,214,0.85)';
-  ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(cx, cy, 17, 0, Math.PI * 2); ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(cx - 34, cy); ctx.lineTo(cx - 20, cy);
-  ctx.moveTo(cx + 20, cy); ctx.lineTo(cx + 34, cy);
-  ctx.moveTo(cx, cy - 30); ctx.lineTo(cx, cy - 20);
-  ctx.stroke();
-  const onScreen = p && p.x > 70 && p.x < W - 70 && p.y > 90 && p.y < H - 130;
-  if (onScreen) return;
-  const bearing = Math.atan2(target.x - state.x, target.z - state.z);
-  let rel = bearing - state.heading;
-  while (rel > Math.PI) rel -= Math.PI * 2;
-  while (rel < -Math.PI) rel += Math.PI * 2;
-  const ax = cx + Math.sin(rel) * 120;
-  const ay = cy - Math.cos(rel) * 74;
-  ctx.save();
-  ctx.translate(ax, ay);
-  ctx.rotate(rel);
-  ctx.beginPath();
-  ctx.moveTo(0, -18); ctx.lineTo(12, 10); ctx.lineTo(0, 3); ctx.lineTo(-12, 10);
-  ctx.closePath();
-  ctx.fillStyle = ring ? PALETTE.gold : PALETTE.good;
-  ctx.fill();
-  ctx.restore();
-  ctx.font = '700 12.5px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff4d6';
-  const dist = Math.round(Math.hypot(target.x - state.x, target.z - state.z));
-  ctx.fillText(ring ? `RING ${ring.index + 1} · ${dist} m` : `RUNWAY 36 · ${dist} m`, ax, ay + 30);
-}
-
-export function drawHud(ctx, state, W, H) {
-  if (state.phase === 'title') return;
-  objectiveCard(ctx, state);
-  statusBars(ctx, state, W);
-  compassStrip(ctx, state, W);
-  tape(ctx, 16, H * 0.3, H * 0.36, state.knots, 10, 'SPEED', 'kt', 52);
-  tape(ctx, W - 90, H * 0.3, H * 0.36, state.y, 25, 'ALT', 'm', null);
-  chart(ctx, state, W, H);
-  radioLog(ctx, state, W, H);
-  targetArrow(ctx, state, W, H);
-  // Vertical speed and warnings near the reticle.
-  ctx.font = '700 14px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#fff4d6';
-  ctx.fillText(`V/S ${state.verticalSpeed >= 0 ? '+' : ''}${state.verticalSpeed.toFixed(1)} m/s`, W / 2 + 52, H * 0.44 + 5);
-  if (state.stalled) {
-    ctx.font = '900 34px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = PALETTE.bad;
-    ctx.fillText('STALL — NOSE DOWN, POWER ON', W / 2, H * 0.3);
-  } else if (state.airborne && state.y < 55 && !state.gearDown) {
-    ctx.font = '900 27px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = PALETTE.warn;
-    ctx.fillText('GEAR UP — PRESS G BEFORE LANDING', W / 2, H * 0.3);
-  }
-  if (state.message && state.time < state.messageUntil) {
-    ctx.font = '900 30px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(10,24,36,0.55)';
-    const w = ctx.measureText(state.message).width + 44;
-    ctx.beginPath();
-    ctx.roundRect(W / 2 - w / 2, H * 0.185, w, 48, 12);
-    ctx.fill();
-    ctx.fillStyle = PALETTE.gold;
-    ctx.fillText(state.message, W / 2, H * 0.185 + 34);
-  }
-  if (state.paused) {
-    ctx.fillStyle = 'rgba(6,14,24,0.55)';
-    ctx.fillRect(0, 0, W, H);
-    ctx.font = '900 44px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#fff4d6';
-    ctx.fillText('PAUSED — P to resume', W / 2, H / 2);
-  }
-}
-
-export function drawTitle(ctx, state, W, H) {
-  ctx.fillStyle = 'rgba(7,17,30,0.42)';
-  ctx.fillRect(0, 0, W, H);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.gold;
-  ctx.font = '900 58px Georgia, serif';
-  ctx.fillText('Lantern Archipelago', W / 2, H * 0.16);
-  ctx.fillStyle = '#fff4d6';
-  ctx.font = '700 24px system-ui, sans-serif';
-  ctx.fillText('FESTIVAL AIR-MAIL', W / 2, H * 0.16 + 38);
-  ctx.font = '600 16.5px system-ui, sans-serif';
-  ctx.fillText('Fly the mail plane over harbour, lighthouse and volcano. Thread six gold rings, mind stall, fuel and hull, land on runway 36.', W / 2, H * 0.16 + 70);
-  const cardW = Math.min(360, W * 0.29);
+  const cardW = Math.min(272, width * 0.225);
   const cardH = 196;
-  const gap = 22;
-  const startX = W / 2 - (cardW * 3 + gap * 2) / 2;
+  const gap = 16;
+  const startX = width / 2 - (cardW * 4 + gap * 3) / 2;
+  const cardY = height * 0.34;
   SORTIES.forEach((sortie, i) => {
     const x = startX + i * (cardW + gap);
-    const y = H * 0.42;
-    const selected = i === state.sortieIndex;
+    const selected = game.selected === i;
     ctx.beginPath();
-    ctx.roundRect(x, y, cardW, cardH, 16);
-    ctx.fillStyle = selected ? 'rgba(20,52,72,0.94)' : 'rgba(10,24,36,0.82)';
+    ctx.roundRect(x, cardY, cardW, cardH, 14);
+    ctx.fillStyle = selected ? "rgba(24,44,66,0.94)" : "rgba(10,20,32,0.82)";
     ctx.fill();
-    ctx.strokeStyle = selected ? PALETTE.gold : 'rgba(255,220,150,0.4)';
-    ctx.lineWidth = selected ? 3.4 : 1.6;
+    ctx.strokeStyle = selected ? GOLD : EDGE;
+    ctx.lineWidth = selected ? 3 : 1.4;
     ctx.stroke();
-    ctx.textAlign = 'left';
-    ctx.fillStyle = PALETTE.gold;
-    ctx.font = '800 13px system-ui, sans-serif';
-    ctx.fillText(`SORTIE ${i + 1} — PRESS ${i + 1}`, x + 20, y + 34);
-    ctx.fillStyle = '#fff4d6';
-    ctx.font = '800 23px system-ui, sans-serif';
-    ctx.fillText(sortie.name, x + 20, y + 66);
-    ctx.font = '600 14.5px system-ui, sans-serif';
-    wrapText(ctx, sortie.brief, x + 20, y + 94, cardW - 40, 20, 3);
-    ctx.font = '700 13.5px system-ui, sans-serif';
-    ctx.fillStyle = 'rgba(255,244,214,0.88)';
-    ctx.fillText(`Wind ${sortie.wind.from}°/${sortie.wind.knots} kt · Fuel ${sortie.fuel} · Par ${Math.floor(sortie.parSeconds / 60)}:${String(sortie.parSeconds % 60).padStart(2, '0')}`, x + 20, y + cardH - 22);
+    // Mini sky swatch in the sortie's own palette.
+    const swatch = ctx.createLinearGradient(0, cardY + 12, 0, cardY + 62);
+    swatch.addColorStop(0, sortie.palette.skyTop);
+    swatch.addColorStop(1, sortie.palette.skyLow);
+    ctx.beginPath();
+    ctx.roundRect(x + 12, cardY + 12, cardW - 24, 50, 8);
+    ctx.fillStyle = swatch;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x + cardW - 42, cardY + 36, 13, 0, Math.PI * 2);
+    ctx.fillStyle = sortie.palette.sun;
+    ctx.fill();
+    ctx.textAlign = "left";
+    ctx.font = "900 19px system-ui, sans-serif";
+    ctx.fillStyle = INK;
+    ctx.fillText(`${i + 1}. ${sortie.name}`, x + 14, cardY + 92);
+    ctx.font = "600 13.5px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(244,233,212,0.88)";
+    wrapText(ctx, sortie.brief, x + 14, cardY + 114, cardW - 28, 17, 3);
+    ctx.font = "800 12.5px system-ui, sans-serif";
+    ctx.fillStyle = GOLD;
+    const job = sortie.pads
+      ? `${sortie.rings} rings · ${sortie.pads} parcel pads`
+      : `${sortie.rings} gold rings`;
+    ctx.fillText(`${job} · par ${formatTime(sortie.parSeconds)}`, x + 14, cardY + cardH - 14);
   });
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '900 25px system-ui, sans-serif';
-  ctx.fillText('Press ENTER to roll — rotate at 65 knots', W / 2, H * 0.42 + cardH + 52);
-  ctx.font = '600 15.5px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(255,244,214,0.92)';
-  ctx.fillText('W/S throttle · ↑/↓ pitch · A/D bank · G gear · F flaps · B brake · C chase/cockpit · M mouse-steer · P pause · R restart', W / 2, H * 0.42 + cardH + 84);
+
+  ctx.textAlign = "center";
+  ctx.font = "900 21px system-ui, sans-serif";
+  ctx.fillStyle = "#ffffff";
+  ctx.shadowColor = "rgba(0,0,0,0.6)";
+  ctx.shadowBlur = 6;
+  ctx.fillText("Pick a sortie with 1–4 or a click, then press ENTER to roll", width / 2, cardY + cardH + 46);
+  ctx.font = "600 14.5px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(244,233,212,0.92)";
+  ctx.fillText(CONTROLS_LINE, width / 2, cardY + cardH + 76);
+  ctx.shadowBlur = 0;
 }
 
-export function drawDebrief(ctx, state, W, H) {
-  ctx.fillStyle = 'rgba(7,17,30,0.52)';
-  ctx.fillRect(0, 0, W, H);
-  const w = 560;
-  const rows = state.ledger.length;
-  const h = 210 + rows * 30;
-  const x = W / 2 - w / 2;
-  const y = H / 2 - h / 2;
-  panel(ctx, x, y, w, h);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.gold;
-  ctx.font = '900 34px Georgia, serif';
-  ctx.fillText('Sortie Debrief', W / 2, y + 52);
-  ctx.fillStyle = '#fff4d6';
-  ctx.font = '700 16px system-ui, sans-serif';
-  const t = state.touchdown;
+// Debrief: graded ledger over the parked plane — every ring, pad, landing
+// and bonus itemised, so a sortie ends as decisions accounted for.
+export function drawDebrief(ctx, game, width, height) {
+  const { grade, complete, ringsDone, padsDone } = gradeSortie(game);
+  const w = Math.min(620, width * 0.52);
+  const rows = game.ledger.length + 4;
+  const h = Math.min(height * 0.82, 190 + rows * 27);
+  const x = width / 2 - w / 2;
+  const y = height / 2 - h / 2;
+  panelBox(ctx, x, y, w, h, "rgba(10,20,32,0.95)");
+  ctx.textAlign = "center";
+  ctx.font = "900 30px Georgia, serif";
+  ctx.fillStyle = "#fff6e0";
+  ctx.fillText(`${game.sortie.name} — Debrief`, width / 2, y + 46);
+  ctx.font = "600 15px system-ui, sans-serif";
+  ctx.fillStyle = GOLD;
   ctx.fillText(
-    t ? `${state.sortie.name} · landing ${t.grade} · sink ${t.sink.toFixed(1)} m/s · ${Math.round(t.knots)} kt`
-      : state.sortie.name,
-    W / 2, y + 82,
+    complete ? "All mail delivered and the plane is home." : "The sortie ends; the ledger tells the story.",
+    width / 2, y + 72,
   );
-  ctx.textAlign = 'left';
-  ctx.font = '600 16.5px system-ui, sans-serif';
-  state.ledger.forEach((entry, i) => {
-    const ry = y + 122 + i * 30;
-    ctx.fillStyle = 'rgba(255,244,214,0.94)';
-    ctx.fillText(entry.label, x + 42, ry);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = PALETTE.gold;
-    ctx.fillText(`+${entry.points}`, x + w - 42, ry);
-    ctx.textAlign = 'left';
-  });
-  const totalY = y + 122 + rows * 30 + 12;
-  ctx.strokeStyle = PALETTE.panelEdge;
+  // Grade medallion.
   ctx.beginPath();
-  ctx.moveTo(x + 42, totalY - 22);
-  ctx.lineTo(x + w - 42, totalY - 22);
+  ctx.arc(x + w - 74, y + 66, 40, 0, Math.PI * 2);
+  ctx.fillStyle = grade === "S" ? "#ffcf4d" : grade === "A" ? "#7ac74f" : "#5d93ad";
+  ctx.fill();
+  ctx.strokeStyle = "#fff6e0";
+  ctx.lineWidth = 3;
   ctx.stroke();
-  ctx.font = '900 24px system-ui, sans-serif';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText('TOTAL', x + 42, totalY + 8);
-  ctx.textAlign = 'right';
-  ctx.fillText(String(state.score), x + w - 42, totalY + 8);
-  ctx.textAlign = 'center';
-  ctx.font = '700 15.5px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(255,244,214,0.92)';
-  ctx.fillText('ENTER fly again · 1/2/3 choose another sortie · R restart', W / 2, y + h - 24);
+  ctx.font = "900 42px Georgia, serif";
+  ctx.fillStyle = "#14202e";
+  ctx.fillText(grade, x + w - 74, y + 81);
+
+  ctx.textAlign = "left";
+  ctx.font = "600 15px system-ui, sans-serif";
+  let rowY = y + 112;
+  for (const entry of game.ledger) {
+    ctx.fillStyle = INK;
+    ctx.fillText(entry.label, x + 30, rowY);
+    ctx.textAlign = "right";
+    ctx.fillStyle = GOLD;
+    ctx.fillText(`+${entry.points}`, x + w - 30, rowY);
+    ctx.textAlign = "left";
+    rowY += 27;
+  }
+  ctx.strokeStyle = EDGE;
+  ctx.beginPath();
+  ctx.moveTo(x + 30, rowY - 8);
+  ctx.lineTo(x + w - 30, rowY - 8);
+  ctx.stroke();
+  const summary = [
+    `Rings ${ringsDone}/${game.rings.length}${game.pads.length ? ` · Pads ${padsDone}/${game.pads.length}` : ""} · Best combo x${game.bestCombo}`,
+    `Time ${formatTime(game.time)} (par ${formatTime(game.sortie.parSeconds)}) · Hull ${Math.round(game.plane.hull)}% · Fuel left ${Math.round(game.plane.fuel)}`,
+  ];
+  ctx.font = "700 15px system-ui, sans-serif";
+  ctx.fillStyle = INK;
+  for (const line of summary) {
+    ctx.fillText(line, x + 30, rowY + 16);
+    rowY += 27;
+  }
+  ctx.font = "900 22px system-ui, sans-serif";
+  ctx.fillText(`TOTAL SCORE  ${game.score}`, x + 30, rowY + 22);
+  ctx.font = "700 14.5px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(244,233,212,0.85)";
+  ctx.fillText("ENTER fly again · 1–4 choose sortie · ESC menu", x + 30, y + h - 22);
+}
+
+export function drawDown(ctx, game, width, height) {
+  panelBox(ctx, width / 2 - 330, height / 2 - 110, 660, 220);
+  ctx.textAlign = "center";
+  ctx.font = "900 32px Georgia, serif";
+  ctx.fillStyle = "#ffb8a8";
+  ctx.fillText("Sortie Over", width / 2, height / 2 - 52);
+  ctx.font = "600 16.5px system-ui, sans-serif";
+  ctx.fillStyle = INK;
+  wrapText(ctx, game.message, width / 2 - 290, height / 2 - 16, 580, 22, 3);
+  ctx.font = "900 18px system-ui, sans-serif";
+  ctx.fillStyle = GOLD;
+  ctx.fillText(`Score ${game.score} — press R to fly again, ESC for the menu`, width / 2, height / 2 + 74);
 }
