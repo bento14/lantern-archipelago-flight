@@ -1,124 +1,178 @@
-// world.js — the archipelago itself: islands, harbour town, lighthouse, volcano, runway, rings.
-import { WORLD, seeded } from './config.js';
+// world.js — the archipelago itself: islands, harbour town, lighthouse,
+// volcano, runway furniture, boats, balloons, thermals and the ring course.
+// One job: describe where everything is. Rendering lives in render.js.
 
-// Island centres in metres: x east, z north. The runway island sits at the origin.
-export const ISLANDS = [
-  { x: 0, z: 0, r: 780, peak: 46, name: 'Home Island', seed: 11 },
-  { x: -1500, z: 1300, r: 640, peak: 150, name: 'Harbour Isle', seed: 23 },
-  { x: 1450, z: 1750, r: 560, peak: 210, name: 'Volcano Isle', seed: 37 },
-  { x: 2100, z: -500, r: 520, peak: 95, name: 'Palm Cay', seed: 41 },
-  { x: -1950, z: -750, r: 600, peak: 120, name: 'Lantern Reef', seed: 53 },
-  { x: 350, z: 2850, r: 700, peak: 130, name: 'North Shoal', seed: 67 },
-  { x: -600, z: -2300, r: 540, peak: 80, name: 'South Atoll', seed: 71 },
-  { x: 2850, z: 950, r: 430, peak: 70, name: 'Gull Rock', seed: 83 },
-];
+import { RUNWAY } from "./config.js";
 
-export const LIGHTHOUSE = { x: -1180, z: 980, height: 74 };
-export const VOLCANO = { x: 1450, z: 1750, height: 210 };
-export const TOWN = { x: -1500, z: 1240 };
-
-// Ring circuit: a tour of the archipelago that starts north of the runway and comes home.
-const RING_SPOTS = [
-  { x: 60, z: 980 }, { x: -880, z: 1560 }, { x: -1620, z: 760 },
-  { x: -1050, z: -420 }, { x: 780, z: -980 }, { x: 1520, z: 420 },
-];
-
-export function makeRings(sortie) {
-  return RING_SPOTS.map((spot, i) => ({
-    x: spot.x, z: spot.z, y: sortie.ringAlt[i],
-    radius: WORLD.ringRadius, taken: false, clean: false, index: i,
-  }));
+// Deterministic scatter so every pilot flies over the same islands.
+export function seededRandom(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
 }
 
-// Smooth island height field; flat near the runway so take-off and landing read honestly.
-export function terrainHeight(x, z) {
-  let h = 0;
+// x = metres east, z = metres north, h = peak height, r = shore radius.
+export const ISLANDS = [
+  { name: "Home Island", x: 0, z: 0, r: 980, h: 46, town: true },
+  { name: "Lighthouse Cay", x: -1150, z: 780, r: 330, h: 38, lighthouse: true },
+  { name: "Volcano Isle", x: 1350, z: 1250, r: 620, h: 210, volcano: true },
+  { name: "Palm Cay", x: -720, z: -1050, r: 380, h: 30 },
+  { name: "Turtle Atoll", x: 900, z: -780, r: 460, h: 24 },
+  { name: "North Sister", x: -260, z: 1750, r: 540, h: 72 },
+  { name: "South Sister", x: 420, z: -1850, r: 500, h: 58 },
+  { name: "Far Lantern Rock", x: -1900, z: -260, r: 300, h: 44 },
+  { name: "East Shoal", x: 2050, z: 120, r: 360, h: 20 },
+];
+
+// Smooth island height at a point: a raised dome with a sandy rim.
+export function groundHeightAt(x, z) {
+  let best = 0;
   for (const isle of ISLANDS) {
-    const d = Math.hypot(x - isle.x, z - isle.z);
-    if (d < isle.r) {
-      const t = 1 - d / isle.r;
-      h = Math.max(h, isle.peak * t * t * (3 - 2 * t));
+    const d = Math.hypot(x - isle.x, z - isle.z) / isle.r;
+    if (d < 1) {
+      const dome = Math.cos(d * Math.PI * 0.5);
+      best = Math.max(best, isle.h * dome * dome);
     }
   }
-  const runwayBlend = Math.hypot(x / 260, z / 520);
-  if (runwayBlend < 1) h *= runwayBlend * runwayBlend;
-  return h;
+  // The airfield terrace is graded flat so runway 36 sits level.
+  const nearField = Math.hypot(x - RUNWAY.x, z - (RUNWAY.z + RUNWAY.length / 2));
+  if (nearField < 620) best = Math.min(best, 6 + nearField / 90);
+  return best;
 }
 
-export function onRunway(x, z) {
-  const r = WORLD.runway;
-  return Math.abs(x - r.x) <= r.width / 2 + 6 && Math.abs(z - r.z) <= r.length / 2;
+export function isOverRunway(x, z) {
+  return (
+    Math.abs(x - RUNWAY.x) <= RUNWAY.width / 2 + 6 &&
+    z >= RUNWAY.z - 10 &&
+    z <= RUNWAY.z + RUNWAY.length + 10
+  );
 }
 
-// Harbour town: a deterministic grid of houses with roofs and lit windows.
-export function makeTown() {
-  const rand = seeded(90210);
+// Harbour town: rows of gabled houses climbing from the quay, west of the
+// runway, plus a church tower and the festival hall with its lantern roof.
+export function buildTown() {
+  const rnd = seededRandom(20261220);
   const houses = [];
-  for (let row = 0; row < 7; row++) {
-    for (let col = 0; col < 11; col++) {
-      if (rand() < 0.18) continue;
+  for (let row = 0; row < 5; row++) {
+    for (let i = 0; i < 9; i++) {
+      const x = -560 + i * 52 + (rnd() - 0.5) * 18;
+      const z = -260 + row * 78 + (rnd() - 0.5) * 22;
+      if (Math.abs(x) < 90) continue; // keep the runway clear
       houses.push({
-        x: TOWN.x - 260 + col * 52 + (rand() - 0.5) * 16,
-        z: TOWN.z - 150 + row * 48 + (rand() - 0.5) * 14,
-        w: 26 + rand() * 18, d: 24 + rand() * 16, h: 16 + rand() * 30,
-        hue: rand(), litSeed: rand(),
+        x, z, w: 26 + rnd() * 14, d: 22 + rnd() * 10,
+        h: 14 + rnd() * 16 + row * 2,
+        roof: ["#b4503c", "#c96a45", "#9c4636", "#d08150"][Math.floor(rnd() * 4)],
+        wall: ["#f2e3c2", "#e8d3ac", "#f6ecd8", "#dfc49a"][Math.floor(rnd() * 4)],
+        lit: rnd(),
       });
     }
   }
+  houses.push({ x: -470, z: 120, w: 30, d: 30, h: 62, roof: "#7a4a68", wall: "#efe0c4", lit: 0.9, tower: true });
+  houses.push({ x: -330, z: 190, w: 84, d: 44, h: 30, roof: "#2e7d74", wall: "#f6ecd8", lit: 1, hall: true });
   return houses;
 }
 
-// Festival lanterns bobbing on the water and strung over the harbour.
-export function makeLanterns() {
-  const rand = seeded(4242);
-  const lanterns = [];
-  for (let i = 0; i < 90; i++) {
-    const angle = rand() * Math.PI * 2;
-    const dist = 500 + rand() * 2600;
-    lanterns.push({
-      x: Math.sin(angle) * dist, z: Math.cos(angle) * dist,
-      y: 2 + rand() * 5, phase: rand() * Math.PI * 2, warm: rand(),
-    });
-  }
-  for (let i = 0; i < 26; i++) {
-    lanterns.push({
-      x: TOWN.x - 300 + i * 24, z: TOWN.z + 210 + Math.sin(i * 0.7) * 18,
-      y: 34 + Math.sin(i * 0.9) * 6, phase: i * 0.6, warm: 0.8,
-    });
-  }
-  return lanterns;
-}
-
-// Thermals: rising columns over sun-warmed slopes that reward route choice.
-export const THERMALS = [
-  { x: 900, z: 1200, r: 190, lift: 3.4 },
-  { x: -1250, z: 250, r: 170, lift: 2.8 },
-  { x: 350, z: -1450, r: 200, lift: 3.1 },
-];
-
-export function thermalLiftAt(x, z) {
-  let lift = 0;
-  for (const t of THERMALS) {
-    const d = Math.hypot(x - t.x, z - t.z);
-    if (d < t.r) lift = Math.max(lift, t.lift * (1 - d / t.r));
-  }
-  return lift;
-}
-
-// Palm clusters and rocks as cheap recognisable terrain dressing.
-export function makePalms() {
-  const rand = seeded(777);
-  const palms = [];
+// Palm and pine trees scattered on the green parts of every island.
+export function buildTrees() {
+  const rnd = seededRandom(777);
+  const trees = [];
   for (const isle of ISLANDS) {
-    const count = Math.floor(isle.r / 46);
+    const count = Math.floor(isle.r / 9);
     for (let i = 0; i < count; i++) {
-      const a = rand() * Math.PI * 2;
-      const d = isle.r * (0.45 + rand() * 0.48);
-      const x = isle.x + Math.sin(a) * d;
-      const z = isle.z + Math.cos(a) * d;
-      if (onRunway(x, z)) continue;
-      palms.push({ x, z, h: 13 + rand() * 9, lean: (rand() - 0.5) * 0.5, phase: rand() * 6 });
+      const a = rnd() * Math.PI * 2;
+      const d = Math.sqrt(rnd()) * isle.r * 0.86;
+      const x = isle.x + Math.cos(a) * d;
+      const z = isle.z + Math.sin(a) * d;
+      if (isOverRunway(x, z) || Math.abs(x) < 80) continue;
+      const y = groundHeightAt(x, z);
+      if (y < 3) continue;
+      trees.push({ x, z, y, s: 9 + rnd() * 9, palm: rnd() < 0.55, lean: (rnd() - 0.5) * 0.5 });
     }
   }
-  return palms;
+  return trees;
 }
+
+// Fishing boats and a mail ferry, each trailing a wake; they drift slowly.
+export function buildBoats() {
+  return [
+    { x: -820, z: 240, heading: 0.7, speed: 4, hull: "#b4503c", sail: true },
+    { x: 640, z: 420, heading: -1.9, speed: 3, hull: "#2e7d74", sail: true },
+    { x: -420, z: -760, heading: 2.6, speed: 5, hull: "#e0a83c", sail: false },
+    { x: 1180, z: -320, heading: 3.4, speed: 3.4, hull: "#7a4a68", sail: true },
+    { x: 180, z: 1080, heading: -0.4, speed: 4.4, hull: "#f2e3c2", sail: false },
+  ];
+}
+
+// Festival hot-air balloons holding station over the harbour and the cays.
+export function buildBalloons() {
+  return [
+    { x: -520, z: 620, y: 300, r: 34, stripes: ["#c65d63", "#f2b879"] },
+    { x: 760, z: 900, y: 360, r: 40, stripes: ["#2e7d74", "#f6ecd8"] },
+    { x: -980, z: -520, y: 270, r: 30, stripes: ["#e0a83c", "#b4503c"] },
+    { x: 420, z: -1250, y: 330, r: 36, stripes: ["#4a4a86", "#f2b879"] },
+  ];
+}
+
+// Thermal columns over sun-warmed slopes: marked by spiralling seed fluff.
+export const THERMALS = [
+  { x: 1350, z: 1250, r: 260 },
+  { x: -260, z: 1750, r: 220 },
+  { x: 420, z: -1850, r: 200 },
+];
+
+// The ring course: a circuit out over the water and home to runway 36.
+// Each sortie flies the first N rings; headings face the pilot's approach.
+export const RING_COURSE = [
+  { x: 60, z: 760, y: 150, heading: 0 },
+  { x: -560, z: 1240, y: 190, heading: -0.9 },
+  { x: -1180, z: 760, y: 165, heading: -2.2 },
+  { x: -860, z: -160, y: 205, heading: 2.9 },
+  { x: 240, z: -640, y: 175, heading: 1.2 },
+  { x: 760, z: 180, y: 150, heading: 2.4 },
+];
+
+// Cargo pads for the sunset drop: lit circles on the quay, the atoll and
+// the south sister's beach, each with a ring of lanterns.
+export const CARGO_PADS = [
+  { x: -430, z: -60, name: "Harbour Quay" },
+  { x: 900, z: -780, name: "Turtle Atoll" },
+  { x: 420, z: -1850, name: "South Sister Beach" },
+];
+
+// Clouds: billboard puffs at altitude, drifting with the sortie wind.
+export function buildClouds() {
+  const rnd = seededRandom(4242);
+  const clouds = [];
+  for (let i = 0; i < 46; i++) {
+    clouds.push({
+      x: (rnd() - 0.5) * 5200,
+      z: (rnd() - 0.5) * 5200,
+      y: 340 + rnd() * 260,
+      s: 90 + rnd() * 190,
+      puffs: 3 + Math.floor(rnd() * 4),
+      seed: rnd() * 10,
+    });
+  }
+  return clouds;
+}
+
+// Stars for the midnight sortie, fixed on the sky dome.
+export function buildStars() {
+  const rnd = seededRandom(99);
+  const stars = [];
+  for (let i = 0; i < 220; i++) {
+    stars.push({ az: rnd() * Math.PI * 2, el: 0.08 + rnd() * 1.2, tw: rnd() * 6.28 });
+  }
+  return stars;
+}
+
+export const WORLD = {
+  houses: buildTown(),
+  trees: buildTrees(),
+  boats: buildBoats(),
+  balloons: buildBalloons(),
+  clouds: buildClouds(),
+  stars: buildStars(),
+};
